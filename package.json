@@ -6,16 +6,29 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:ingest": "node scripts/ingest.mjs",
+    "scraper:pilot": "node scripts/scraper-ioerj.mjs --pilot",
+    "scraper:all": "node scripts/scraper-ioerj.mjs --all",
+    "parser:reprocess": "node scripts/parser-atos.mjs --reprocess"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.119.2",
+    "cheerio": "^1.2.0",
+    "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
+    "lucide-react": "^1.82.0",
     "next": "16.4.6",
+    "pdf-parse": "^2.4.5",
+    "pg": "^8.23.1",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
