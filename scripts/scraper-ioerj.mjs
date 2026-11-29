@@ -43,8 +43,103 @@ function brDateToIso(ddmmyyyy) {
   return `${m[3]}-${m[2]}-${m[1]}`;
 }
 
+function decodeXmlEntities(str) {
+  return str
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
 /**
- * Extrai texto de um Buffer PDF usando pdftotext (poppler-utils) com fallback para pdf-parse.
+ * Reconstrói o texto da página do DOERJ respeitando rigorosamente o layout de 3 colunas:
+ * lê toda a Coluna 1 (cima para baixo), depois toda a Coluna 2 e depois toda a Coluna 3.
+ */
+function reconstruct3ColumnFromBbox(xml) {
+  const pageMatch = xml.match(/<page\s+width="([\d.]+)"\s+height="([\d.]+)">/);
+  if (!pageMatch) return "";
+
+  const wPage = Number(pageMatch[1]);
+  const hPage = Number(pageMatch[2]);
+
+  const rawWords = [];
+  const wordRegex =
+    /<word\s+xMin="([\d.]+)"\s+yMin="([\d.]+)"\s+xMax="([\d.]+)"\s+yMax="([\d.]+)">([\s\S]*?)<\/word>/g;
+
+  for (const m of xml.matchAll(wordRegex)) {
+    const xmin = Number(m[1]);
+    const ymin = Number(m[2]);
+    const xmax = Number(m[3]);
+    const txt = decodeXmlEntities(m[5]);
+
+    // Descarta cabeçalho de página (nº página/data) e rodapé de certificação digital
+    if (ymin < 72 || ymin > hPage - 68) continue;
+    rawWords.push({ xmin, ymin, xmax, txt });
+  }
+
+  if (rawWords.length === 0) return "";
+
+  // Detecta os vãos verticais (gutters) das 3 colunas próximo a 1/3 e 2/3 da largura da página
+  const findGutter = (targetX) => {
+    let bestX = targetX;
+    let bestCount = Infinity;
+    for (let x = Math.floor(targetX - 40); x <= Math.ceil(targetX + 40); x++) {
+      let count = 0;
+      for (const w of rawWords) {
+        if (w.xmin <= x && x <= w.xmax) count++;
+      }
+      if (count < bestCount) {
+        bestCount = count;
+        bestX = x;
+      }
+    }
+    return bestX;
+  };
+
+  const g1 = findGutter(wPage / 3);
+  const g2 = findGutter((2 * wPage) / 3);
+
+  const colWords = rawWords.map((w) => ({
+    col: w.xmin < g1 ? 0 : w.xmin < g2 ? 1 : 2,
+    ymin: w.ymin,
+    xmin: w.xmin,
+    txt: w.txt,
+  }));
+
+  colWords.sort((a, b) => a.col - b.col || a.ymin - b.ymin || a.xmin - b.xmin);
+
+  const lines = [];
+  let curCol = null;
+  let curY = null;
+  let curLine = [];
+
+  for (const w of colWords) {
+    if (curCol !== w.col || curY === null || Math.abs(w.ymin - curY) > 4.0) {
+      if (curLine.length > 0) {
+        curLine.sort((a, b) => a.xmin - b.xmin);
+        lines.push(curLine.map((item) => item.txt).join(" "));
+      }
+      curCol = w.col;
+      curY = w.ymin;
+      curLine = [w];
+    } else {
+      curLine.push(w);
+    }
+  }
+
+  if (curLine.length > 0) {
+    curLine.sort((a, b) => a.xmin - b.xmin);
+    lines.push(curLine.map((item) => item.txt).join(" "));
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Extrai texto de um Buffer PDF usando pdftotext -bbox (leitura em 3 colunas) com fallback.
  */
 async function extractTextFromPdfBuffer(pdfBuffer, layoutMode = false) {
   const tmpFile = path.join(
@@ -53,11 +148,25 @@ async function extractTextFromPdfBuffer(pdfBuffer, layoutMode = false) {
   );
   try {
     fs.writeFileSync(tmpFile, pdfBuffer);
-    const args = layoutMode ? [tmpFile, "-"] : ["-raw", tmpFile, "-"];
-    const out = execFileSync("pdftotext", args, {
+    if (layoutMode) {
+      const out = execFileSync("pdftotext", [tmpFile, "-"], {
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      return out.toString("utf-8");
+    }
+
+    const bboxXml = execFileSync("pdftotext", ["-bbox", tmpFile, "-"], {
+      maxBuffer: 15 * 1024 * 1024,
+    }).toString("utf-8");
+    const reconstructed = reconstruct3ColumnFromBbox(bboxXml);
+    if (reconstructed && reconstructed.length > 50) {
+      return reconstructed;
+    }
+
+    const rawOut = execFileSync("pdftotext", ["-raw", tmpFile, "-"], {
       maxBuffer: 10 * 1024 * 1024,
     });
-    return out.toString("utf-8");
+    return rawOut.toString("utf-8");
   } catch {
     const pdfParseMod = await import("pdf-parse");
     if (typeof pdfParseMod.default === "function") {
@@ -157,7 +266,7 @@ function isolateMateriaBlock(
 /**
  * Baixa o texto integral da matéria a partir do link view_publicacao.php do IOERJ.
  */
-async function fetchPublicationFullText(viewPath, materiaId, candidates = []) {
+export async function fetchPublicationFullText(viewPath, materiaId, candidates = []) {
   const fullViewUrl = viewPath.startsWith("http") ? viewPath : `${IOERJ_BASE}${viewPath}`;
 
   const r1 = await fetch(fullViewUrl, {
