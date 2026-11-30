@@ -298,7 +298,7 @@ function trimToCanonicalAgencyHeader(rawText) {
   let text = normalizeDoerjText(rawText);
   const headerMatches = [
     ...text.matchAll(
-      /(?:^|\n)((?:Secretaria de Estado de [^\n]+|SECRETARIA DE ESTADO DE [^\n]+|EXTRATO DE TERMO ADITIVO|EXTRATO DE INSTRUMENTO CONTRATUAL|EXTRATO DE TERMO\b|PORTARIA\s+SEPLAG[^\n]+))/g
+      /(?:^|\n)((?:Secretaria de Estado de (?:Planejamento e Gest[aã]o|Casa Civil)|SECRETARIA DE ESTADO DE (?:PLANEJAMENTO E GEST[AÃ]O|CASA CIVIL)|EXTRATO DE TERMO ADITIVO|EXTRATO DE INSTRUMENTO CONTRATUAL|EXTRATO DE TERMO|PORTARIA\s+SEPLAG[^\n]+))(?:\s*(?:\n|$))/g
     ),
   ];
   if (headerMatches.length > 0) {
