@@ -235,7 +235,6 @@ export function classifyTipoAto(textoIntegral, tipoMateriaIoerj = "") {
     /EXTRATO DE CONTRATO/.test(headUpper) ||
     (/\bEXTRATO DE TERMO\b/.test(headUpper) && /\bCONTRATO\s*N[º°.]?\s*\d+/i.test(headUpper))
   ) {
-    // Confirma que não é apostilamento ou aditivo citado apenas mais abaixo
     if (/\bTERMO (?:DE )?APOSTILAMENTO\b/.test(fullUpper.slice(0, 900))) {
       return "APOSTILAMENTO";
     }
@@ -243,6 +242,20 @@ export function classifyTipoAto(textoIntegral, tipoMateriaIoerj = "") {
       return "TERMO_ADITIVO";
     }
     return "EXTRATO_CONTRATO";
+  }
+
+  // Camada 3 (Fallback pelo corpo): quando o cabeçalho foi truncado entre colunas,
+  // mas o corpo traz OBJETO + VIGÊNCIA / PRORROGAÇÃO / APOSTILAMENTO do contrato
+  if (/\bOBJETO\s*:/.test(fullUpper) && !/\b(PREGAO|LICITACAO|EDITAL|PORTARIA)\b/.test(headUpper)) {
+    if (/\b(APOSTILAMENTO|REPACTUACAO|DOTACAO ORCAMENTARIA)\b/.test(fullUpper) && /\bVALOR\s*:/.test(fullUpper)) {
+      return "APOSTILAMENTO";
+    }
+    if (
+      /\bPRORROGACAO DO PRAZO DE VIGENCIA\b/.test(fullUpper) ||
+      (/\bVIGENCIA\s*:/.test(fullUpper) && /\b(ACRESCIMO|SUPRESSAO|REAJUSTE CONTRATUAL)\b/.test(fullUpper))
+    ) {
+      return "TERMO_ADITIVO";
+    }
   }
 
   return "OUTROS";

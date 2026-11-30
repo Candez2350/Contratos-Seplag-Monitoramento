@@ -55,8 +55,9 @@ function decodeXmlEntities(str) {
 }
 
 /**
- * Reconstrói o texto da página do DOERJ respeitando rigorosamente o layout de 3 colunas:
- * lê toda a Coluna 1 (cima para baixo), depois toda a Coluna 2 e depois toda a Coluna 3.
+ * Reconstrói o texto da página do DOERJ respeitando variações de layout:
+ * - Detecta faixas horizontais largas (tabelas/portarias de página inteira) vs faixas de 3 colunas
+ * - Nas faixas de 3 colunas, lê rigorosamente Coluna 1 -> Coluna 2 -> Coluna 3 (cima para baixo)
  */
 function reconstruct3ColumnFromBbox(xml) {
   const pageMatch = xml.match(/<page\s+width="([\d.]+)"\s+height="([\d.]+)">/);
@@ -102,44 +103,116 @@ function reconstruct3ColumnFromBbox(xml) {
   const g1 = findGutter(wPage / 3);
   const g2 = findGutter((2 * wPage) / 3);
 
-  const colWords = rawWords.map((w) => ({
-    col: w.xmin < g1 ? 0 : w.xmin < g2 ? 1 : 2,
-    ymin: w.ymin,
-    xmin: w.xmin,
-    txt: w.txt,
-  }));
+  // Agrupa palavras em fatias horizontais de 8pt para detectar faixas largas (portarias/tabelas)
+  const yBins = new Map();
+  for (const w of rawWords) {
+    const b = Math.floor(w.ymin / 8);
+    const list = yBins.get(b) || [];
+    list.push(w);
+    yBins.set(b, list);
+  }
 
-  colWords.sort((a, b) => a.col - b.col || a.ymin - b.ymin || a.xmin - b.xmin);
+  const binKeys = [...yBins.keys()].sort((a, b) => a - b);
+  const minBin = binKeys[0];
+  const maxBin = binKeys[binKeys.length - 1];
+
+  const wideBins = new Set();
+  for (const b of binKeys) {
+    const ws = yBins.get(b);
+    const crossesBoth =
+      ws.some((w) => w.xmin < g1 - 2 && w.xmax > g1 + 2) &&
+      ws.some((w) => w.xmin < g2 - 2 && w.xmax > g2 + 2);
+    if (crossesBoth) {
+      wideBins.add(b);
+    }
+  }
+
+  const rawBands = [];
+  let curType = wideBins.has(minBin) ? "wide" : "3col";
+  let curStart = minBin;
+  for (let b = minBin + 1; b <= maxBin; b++) {
+    const t = wideBins.has(b) ? "wide" : "3col";
+    if (t !== curType) {
+      rawBands.push({ type: curType, y0: curStart * 8, y1: b * 8 });
+      curType = t;
+      curStart = b;
+    }
+  }
+  rawBands.push({ type: curType, y0: curStart * 8, y1: (maxBin + 1) * 8 });
+
+  // Descarta micro-oscilações (< 24pt) e une faixas adjacentes do mesmo tipo
+  const bands = [];
+  for (const b of rawBands) {
+    const normalizedType = b.type === "wide" && b.y1 - b.y0 < 24 ? "3col" : b.type;
+    if (bands.length > 0 && bands[bands.length - 1].type === normalizedType) {
+      bands[bands.length - 1].y1 = b.y1;
+    } else {
+      bands.push({ type: normalizedType, y0: b.y0, y1: b.y1 });
+    }
+  }
 
   const lines = [];
-  let curCol = null;
-  let curY = null;
-  let curLine = [];
+  for (const band of bands) {
+    const bWords = rawWords.filter((w) => w.ymin >= band.y0 && w.ymin < band.y1);
+    if (bWords.length === 0) continue;
 
-  for (const w of colWords) {
-    if (curCol !== w.col || curY === null || Math.abs(w.ymin - curY) > 4.0) {
+    if (band.type === "wide") {
+      bWords.sort((a, b) => a.ymin - b.ymin || a.xmin - b.xmin);
+      let curY = null;
+      let curLine = [];
+      for (const w of bWords) {
+        if (curY === null || Math.abs(w.ymin - curY) > 4.0) {
+          if (curLine.length > 0) {
+            curLine.sort((a, b) => a.xmin - b.xmin);
+            lines.push(curLine.map((item) => item.txt).join(" "));
+          }
+          curY = w.ymin;
+          curLine = [w];
+        } else {
+          curLine.push(w);
+        }
+      }
       if (curLine.length > 0) {
         curLine.sort((a, b) => a.xmin - b.xmin);
         lines.push(curLine.map((item) => item.txt).join(" "));
       }
-      curCol = w.col;
-      curY = w.ymin;
-      curLine = [w];
     } else {
-      curLine.push(w);
-    }
-  }
+      const colWords = bWords.map((w) => ({
+        col: w.xmin < g1 ? 0 : w.xmin < g2 ? 1 : 2,
+        ymin: w.ymin,
+        xmin: w.xmin,
+        txt: w.txt,
+      }));
+      colWords.sort((a, b) => a.col - b.col || a.ymin - b.ymin || a.xmin - b.xmin);
 
-  if (curLine.length > 0) {
-    curLine.sort((a, b) => a.xmin - b.xmin);
-    lines.push(curLine.map((item) => item.txt).join(" "));
+      let curCol = null;
+      let curY = null;
+      let curLine = [];
+      for (const w of colWords) {
+        if (curCol !== w.col || curY === null || Math.abs(w.ymin - curY) > 4.0) {
+          if (curLine.length > 0) {
+            curLine.sort((a, b) => a.xmin - b.xmin);
+            lines.push(curLine.map((item) => item.txt).join(" "));
+          }
+          curCol = w.col;
+          curY = w.ymin;
+          curLine = [w];
+        } else {
+          curLine.push(w);
+        }
+      }
+      if (curLine.length > 0) {
+        curLine.sort((a, b) => a.xmin - b.xmin);
+        lines.push(curLine.map((item) => item.txt).join(" "));
+      }
+    }
   }
 
   return lines.join("\n");
 }
 
 /**
- * Extrai texto de um Buffer PDF usando pdftotext -bbox (leitura em 3 colunas) com fallback.
+ * Extrai texto de um Buffer PDF usando pdftotext -bbox (leitura híbrida 3 colunas + faixas largas) com fallback.
  */
 async function extractTextFromPdfBuffer(pdfBuffer, layoutMode = false) {
   const tmpFile = path.join(
@@ -203,7 +276,7 @@ function cleanPageChrome(pageText) {
 }
 
 /**
- * Isola o bloco exato da matéria pelo identificador 'Id: <materiaId>' dentro do texto da página DOERJ.
+ * Isola o bloco exato da matéria pelo identificador 'Id: <materiaId>' e âncora semântica de cabeçalho.
  */
 function isolateMateriaBlock(
   pageText,
@@ -239,10 +312,32 @@ function isolateMateriaBlock(
 
   const found = blocks.find((b) => b.id === String(materiaId));
   if (found && found.text.length >= 40) {
-    // Se o quadro foi quebrado em duas colunas pelo diagramador do DOERJ e faltou o cabeçalho INSTRUMENTO:
+    let text = normalizeDoerjText(found.text);
+
+    // Camada 2: Se uma tabela/ato vizinho sem Id entrou antes do cabeçalho desta matéria,
+    // ancora no último cabeçalho canônico (Secretaria/EXTRATO/PORTARIA) que antecede o processo.
+    const headerMatches = [
+      ...text.matchAll(
+        /(?:^|\n)((?:Secretaria de Estado de [^\n]+|SECRETARIA DE ESTADO DE [^\n]+|EXTRATO DE TERMO ADITIVO|EXTRATO DE INSTRUMENTO CONTRATUAL|EXTRATO DE TERMO\b|PORTARIA\s+SEPLAG[^\n]+))/g
+      ),
+    ];
+    if (headerMatches.length > 1) {
+      // Escolhe o último cabeçalho de órgão/extrato que ainda preserva o núcleo do ato (INSTRUMENTO/OBJETO)
+      const seplagHeader = [...headerMatches]
+        .reverse()
+        .find((m) => /PLANEJAMENTO E GEST|CASA CIVIL|EXTRATO DE|PORTARIA SEPLAG/i.test(m[1]));
+      if (seplagHeader && seplagHeader.index !== undefined) {
+        const sliced = text.slice(seplagHeader.index).trim();
+        if (sliced.length >= 80 && /\bPROCESSO\b/i.test(sliced)) {
+          text = sliced;
+        }
+      }
+    }
+
+    // Se o quadro foi quebrado e faltou o cabeçalho INSTRUMENTO:, busca no layoutText
     if (
-      found.text.length < 180 &&
-      !/\b(?:INSTRUMENTO|ESP[EÉ]CIE|PORTARIA|AVISO|DESPACHO)\b/i.test(found.text) &&
+      text.length < 180 &&
+      !/\b(?:INSTRUMENTO|ESP[EÉ]CIE|PORTARIA|AVISO|DESPACHO)\b/i.test(text) &&
       layoutText
     ) {
       for (const c of candidates) {
@@ -253,11 +348,11 @@ function isolateMateriaBlock(
         );
         const m = layoutText.match(orphanHeaderRx);
         if (m) {
-          return normalizeDoerjText(`${m[1].trim()}\n${found.text}`);
+          return normalizeDoerjText(`${m[1].trim()}\n${text}`);
         }
       }
     }
-    return normalizeDoerjText(found.text);
+    return text;
   }
 
   return normalizeDoerjText(cleanedMain);
