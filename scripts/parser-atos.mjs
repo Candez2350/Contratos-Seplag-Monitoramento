@@ -71,6 +71,16 @@ export function normalizeDoerjText(raw) {
     // preservando prefixos como "SEI-\n120001"
     .replace(/([a-záàâãéêíóôõúç])-\s*\n\s*([a-záàâãéêíóôõúç])/gi, "$1$2")
     .replace(/(SEI)-\s*\n\s*(\d)/gi, "$1-$2")
+    // Normaliza rótulos espaçados pelo QuarkXPress (ex.: "VA L O R :" -> "VALOR:")
+    .replace(/\bV\s*A\s*L\s*O\s*R\b/g, "VALOR")
+    .replace(/\bO\s*B\s*J\s*E\s*T\s*O\b/g, "OBJETO")
+    .replace(/\bP\s*R\s*A\s*Z\s*O\b/g, "PRAZO")
+    .replace(/\bV\s*I\s*G\s*[EÊ]\s*N\s*C\s*I\s*A\b/g, "VIGÊNCIA")
+    .replace(/\bF\s*U\s*N\s*D\s*A\s*M\s*E\s*N\s*T\s*O\b/g, "FUNDAMENTO")
+    .replace(/\bI\s*N\s*S\s*T\s*R\s*U\s*M\s*E\s*N\s*T\s*O\b/g, "INSTRUMENTO")
+    .replace(/\bP\s*A\s*R\s*T\s*E\s*S\b/g, "PARTES")
+    .replace(/\bN\s*O\s*T\s*A\s+D\s*E\s+E\s*M\s*P\s*E\s*N\s*H\s*O\b/g, "NOTA DE EMPENHO")
+    .replace(/\bD\s*A\s*T\s*A\s+D\s*E\s+A\s*S\s*S\s*I\s*N\s*A\s*T\s*U\s*R\s*A\b/g, "DATA DE ASSINATURA")
     .replace(/[ \t]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -587,6 +597,126 @@ export function linkPublicationToContrato(textoIntegral, candidateContratos) {
 }
 
 /**
+ * Extrai Notas de Empenho (ex.: 2024NE00264) de uma publicação do DOERJ.
+ * Ignora portarias globais que citam dezenas de processos distintos para não atribuir NEs alheias.
+ */
+export function extractNotasEmpenho(textoIntegral, tipoAto) {
+  const norm = normalizeDoerjText(textoIntegral);
+  if (tipoAto === "OUTROS") {
+    const processosCitados = new Set(
+      (norm.match(/\b(?:SEI-\d+\/\d+\/\d+|E-\d+\/\d+\/\d+\/\d+)\b/gi) || []).map((s) =>
+        s.toUpperCase()
+      )
+    );
+    if (processosCitados.size > 2) {
+      return [];
+    }
+  }
+  const matches = norm.match(/\b20\d{2}NE\d{4,6}\b/gi) || [];
+  return [...new Set(matches.map((m) => m.toUpperCase()))];
+}
+
+/**
+ * Classifica a natureza financeira do ato e define se ele consome o limite legal de 25%
+ * (art. 65, §1º da Lei 8.666/93 e art. 125 da Lei 14.133/21).
+ * Prorrogações de prazo e reajustes (IPCA/repactuação) NÃO consomem o limite de 25%.
+ */
+export function classifyAlteracaoValor(textoIntegral, tipoAto, resumoAto = "") {
+  if (tipoAto === "EXTRATO_CONTRATO") {
+    return { tipoAlteracaoValor: "CONTRATO_ORIGINAL", impacto25Porcento: false };
+  }
+  if (tipoAto === "OUTROS") {
+    return { tipoAlteracaoValor: "SEM_ALTERACAO", impacto25Porcento: false };
+  }
+
+  const norm = normalizeDoerjText(textoIntegral);
+  const objMatch = norm.match(
+    /OBJETO\s*:\s*([\s\S]{10,800}?)(?:\n[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ ]{3,25}\s*:|$)/i
+  );
+  const targetUpper = stripAccents(objMatch ? objMatch[1] : norm.slice(0, 1400)).toUpperCase();
+  const resumoUpper = stripAccents(resumoAto || "").toUpperCase();
+
+  if (/SUPRESSAO/.test(targetUpper) || /SUPRESSAO/.test(resumoUpper)) {
+    return { tipoAlteracaoValor: "SUPRESSAO", impacto25Porcento: true };
+  }
+
+  const hasAcrescimo =
+    /ACRESCIMO|ALTERACAO QUANTITATIVA|ALTERACAO QUALITATIVA|ADITAMENTO QUANTITATIVO/.test(
+      targetUpper
+    ) || /ACRESCIMO/.test(resumoUpper);
+
+  if (hasAcrescimo) {
+    return { tipoAlteracaoValor: "ACRESCIMO", impacto25Porcento: true };
+  }
+
+  if (/REPACTUAC|\bREAJUST|\bIPCA\b|\bIGPM\b|\bINPC\b/.test(targetUpper)) {
+    return { tipoAlteracaoValor: "REAJUSTE_REPACTUACAO", impacto25Porcento: false };
+  }
+
+  if (/PRORROG|RENOVACAO/.test(targetUpper)) {
+    return { tipoAlteracaoValor: "PRORROGACAO_RENOVACAO", impacto25Porcento: false };
+  }
+
+  return { tipoAlteracaoValor: "SEM_ALTERACAO", impacto25Porcento: false };
+}
+
+/**
+ * Identifica o regime legal do contrato (Lei 8.666/1993 ou Lei 14.133/2021) a partir de atos específicos do contrato.
+ */
+export function extractLegislacaoFromText(textoIntegral) {
+  const norm = normalizeDoerjText(textoIntegral);
+  const fundMatch = norm.match(/FUNDAMENTO[^:]*:\s*([^\n]+(?:\n[^\n:]+)?)/i);
+  const scope = fundMatch ? fundMatch[1] : norm.slice(0, 1800);
+
+  if (/\b14\.?133\b/.test(scope)) return "Lei 14.133/2021";
+  if (/\b8\.?666\b/.test(scope)) return "Lei 8.666/1993";
+  return null;
+}
+
+/**
+ * Calcula o primeiro vencimento (Término Original) diretamente a partir do Extrato do Contrato.
+ */
+export function extractTerminoOriginalFromExtrato(textoIntegral, contratoRef = null) {
+  const norm = normalizeDoerjText(textoIntegral);
+
+  // 1) Verifica se o Extrato traz data final explícita em VIGÊNCIA:
+  const datePattern =
+    "(?:\\d{1,2}\\s*[\\/.-]\\s*\\d{1,2}\\s*[\\/.-]\\s*20\\d{2}|\\d{1,2}(?:º|°)?\\s+de\\s+[a-zçãéêíóôú]+\\s+de\\s+20\\d{2})";
+  const vigRange = norm.match(
+    new RegExp(`VIG[EÊ]NCIA\\s*:[^\\n]{0,80}?(?:a|at[eé])\\s*(${datePattern})`, "i")
+  );
+  if (vigRange) {
+    const dt = parsePortugueseDate(vigRange[1]);
+    if (dt) return dt;
+  }
+
+  // 2) Extrai PRAZO / VIGÊNCIA em meses/anos/dias e soma à Data de Assinatura (ou Publicação)
+  const prazoMatch = norm.match(
+    /(?:PRAZO|VIG[EÊ]NCIA)\s*:\s*(\d{1,3}|um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|dezoito|vinte\s+e\s+quatro|trinta|trinta\s+e\s+seis|quarenta\s+e\s+oito|sessenta)\s*(?:\([^)]+\)\s*)?(meses|m[eê]s|dias|anos|ano)\b([^\n]{0,120})/i
+  );
+  if (!prazoMatch) return null;
+
+  const rawNum = stripAccents(prazoMatch[1].toLowerCase().trim());
+  const amount = /^\d+$/.test(rawNum) ? Number(rawNum) : NUMBER_WORDS[rawNum];
+  const unit = prazoMatch[2];
+  const tail = stripAccents(prazoMatch[3] || "").toUpperCase();
+  if (!amount) return null;
+
+  const assMatch = norm.match(new RegExp(`DATA\\s+(?:DE|DA)\\s+ASSINATURA\\s*:\\s*(${datePattern})`, "i"));
+  const assIso = assMatch ? parsePortugueseDate(assMatch[1]) : null;
+
+  let baseIso = null;
+  if (/A CONTAR DA PUBLICACAO|DA PUBLICACAO|DIVULGACAO/.test(tail)) {
+    baseIso = contratoRef?.publicacao_contrato || assIso || contratoRef?.data_assinatura;
+  } else {
+    baseIso = assIso || contratoRef?.data_assinatura || contratoRef?.publicacao_contrato;
+  }
+
+  if (!baseIso) return null;
+  return addDurationToIsoDate(baseIso, amount, unit, null);
+}
+
+/**
  * Pipeline completo de classificação e extração estruturada de uma publicação DOERJ.
  */
 export function parsePublicacaoDoerj(textoIntegral, candidatesForProcesso = [], tipoMateriaIoerj = "") {
@@ -596,6 +726,12 @@ export function parsePublicacaoDoerj(textoIntegral, candidatesForProcesso = [], 
   const resumoAto = extractResumoAto(textoIntegral, tipoAto, tipoMateriaIoerj);
   const novaDataTermino = extractNovaDataTermino(textoIntegral, tipoAto, matchedContrato);
   const novoValor = extractNovoValor(textoIntegral, tipoAto);
+  const { tipoAlteracaoValor, impacto25Porcento } = classifyAlteracaoValor(
+    textoIntegral,
+    tipoAto,
+    resumoAto
+  );
+  const notasEmpenho = extractNotasEmpenho(textoIntegral, tipoAto);
 
   return {
     contratoId: matchedContrato ? Number(matchedContrato.id) : null,
@@ -605,11 +741,20 @@ export function parsePublicacaoDoerj(textoIntegral, candidatesForProcesso = [], 
     resumoAto,
     novaDataTermino,
     novoValor,
+    tipoAlteracaoValor,
+    impacto25Porcento,
+    notasEmpenho,
   };
 }
 
 /**
- * Reconcilia na tabela contratos.contratos os efeitos dos atos catalogados (termino_atualizado, valor_atualizado, status_vigencia).
+ * Reconcilia na tabela contratos.contratos os efeitos dos atos catalogados:
+ * - termino_original (primeiro vencimento obtido do Extrato do Contrato quando disponível)
+ * - termino_atualizado (prorrogações por Termo Aditivo)
+ * - valor_original, valor_atualizado, valor_global_atual (Contrato + Aditivos + Apostilamentos)
+ * - percentual_aditivo_25 (apenas acréscimos/supressões; exclui renovações de prazo e IPCA/repactuação)
+ * - legislacao (Lei 8.666/1993 ou Lei 14.133/2021)
+ * - notas_empenho (evolução cronológica de NEs)
  */
 export async function syncContratosFromPublicacoes(client, processoFilter = null) {
   const params = [];
@@ -619,65 +764,184 @@ export async function syncContratosFromPublicacoes(client, processoFilter = null
     whereClause = "WHERE c.processo = ANY($1::text[])";
   }
 
-  // Atualiza termino_atualizado quando houver TERMO_ADITIVO com nova_data_termino > termino_atualizado
-  // e atualiza valor_atualizado com o valor do ato contratual/aditivo/apostilamento mais recente (quando houver)
-  const sql = `
-    WITH prorroga AS (
-      SELECT
-        p.contrato_id,
-        MAX(p.nova_data_termino) AS max_nova_data
-      FROM contratos.publicacoes_doerj p
-      WHERE p.contrato_id IS NOT NULL
-        AND p.tipo_ato = 'TERMO_ADITIVO'
-        AND p.nova_data_termino IS NOT NULL
-      GROUP BY p.contrato_id
-    ),
-    ultimo_valor AS (
-      SELECT DISTINCT ON (p.contrato_id)
-        p.contrato_id,
-        p.novo_valor
-      FROM contratos.publicacoes_doerj p
-      WHERE p.contrato_id IS NOT NULL
-        AND p.novo_valor IS NOT NULL
-        AND p.tipo_ato IN ('TERMO_ADITIVO', 'EXTRATO_CONTRATO', 'APOSTILAMENTO')
-      ORDER BY
-        p.contrato_id,
-        CASE WHEN p.tipo_ato IN ('TERMO_ADITIVO', 'EXTRATO_CONTRATO') THEN 0 ELSE 1 END,
-        p.data_publicacao DESC NULLS LAST,
-        p.id DESC
-    )
-    UPDATE contratos.contratos c
-    SET
-      termino_atualizado = CASE
-        WHEN pr.max_nova_data IS NOT NULL AND pr.max_nova_data > c.termino_atualizado
-          THEN pr.max_nova_data
-        ELSE c.termino_atualizado
-      END,
-      valor_atualizado = COALESCE(uv.novo_valor, c.valor_atualizado)
-    FROM (SELECT id FROM contratos.contratos c ${whereClause}) filtro
-    LEFT JOIN prorroga pr ON pr.contrato_id = filtro.id
-    LEFT JOIN ultimo_valor uv ON uv.contrato_id = filtro.id
-    WHERE c.id = filtro.id
-    RETURNING
-      c.id,
-      c.contrato,
-      c.processo,
-      c.empresa,
-      c.termino_original,
-      c.termino_atualizado,
-      c.valor_atualizado,
-      c.status_vigencia;
-  `;
+  const { rows: targetContratos } = await client.query(
+    `SELECT * FROM contratos.contratos c ${whereClause} ORDER BY c.id;`,
+    params
+  );
 
-  const { rows } = await client.query(sql, params);
-  return rows;
+  if (targetContratos.length === 0) return [];
+
+  const targetIds = targetContratos.map((c) => Number(c.id));
+  const { rows: allPubs } = await client.query(
+    `
+    SELECT *
+    FROM contratos.publicacoes_doerj
+    WHERE contrato_id = ANY($1::bigint[])
+    ORDER BY data_publicacao ASC NULLS LAST, id ASC;
+    `,
+    [targetIds]
+  );
+
+  const pubsByContrato = new Map();
+  for (const p of allPubs) {
+    const cid = Number(p.contrato_id);
+    const list = pubsByContrato.get(cid) || [];
+    list.push(p);
+    pubsByContrato.set(cid, list);
+  }
+
+  const updatedRows = [];
+
+  for (const c of targetContratos) {
+    const cid = Number(c.id);
+    const pubs = pubsByContrato.get(cid) || [];
+
+    // 1. Término Original (primeiro vencimento a partir do Extrato do Contrato)
+    const extratos = pubs.filter((p) => p.tipo_ato === "EXTRATO_CONTRATO");
+    let terminoOriginal = c.termino_original;
+    let terminoAtualizado = c.termino_atualizado;
+
+    for (const ex of extratos) {
+      const firstTerm = extractTerminoOriginalFromExtrato(ex.texto_integral, c);
+      if (firstTerm && firstTerm < terminoOriginal) {
+        // Preserva o término atual da planilha como piso de termino_atualizado antes de aplicar aditivos
+        if (c.termino_atualizado < c.termino_original) {
+          terminoAtualizado = c.termino_original;
+        }
+        terminoOriginal = firstTerm;
+        break;
+      }
+    }
+
+    // Garante que termino_atualizado incorpore a maior data de prorrogação dos Termos Aditivos
+    for (const p of pubs) {
+      if (p.tipo_ato === "TERMO_ADITIVO" && p.nova_data_termino && p.nova_data_termino > terminoAtualizado) {
+        terminoAtualizado = p.nova_data_termino;
+      }
+    }
+    if (terminoAtualizado < terminoOriginal) {
+      terminoAtualizado = terminoOriginal;
+    }
+
+    // 2. Legislação (prioriza EXTRATO_CONTRATO -> TERMO_ADITIVO -> APOSTILAMENTO)
+    let legislacao = null;
+    for (const p of [...extratos, ...pubs.filter((x) => x.tipo_ato === "TERMO_ADITIVO" || x.tipo_ato === "APOSTILAMENTO")]) {
+      legislacao = extractLegislacaoFromText(p.texto_integral);
+      if (legislacao) break;
+    }
+
+    // 3. Valores, Valor Global Hoje (Contrato + Aditivos + Apostilamentos) e Limite de 25%
+    const valorOriginal =
+      extratos.find((e) => e.novo_valor !== null)?.novo_valor !== undefined
+        ? Number(extratos.find((e) => e.novo_valor !== null).novo_valor)
+        : null;
+
+    let valorAtualizado = valorOriginal;
+    let valorGlobalAtual = valorOriginal !== null ? valorOriginal : 0;
+    let hasAnyValor = valorOriginal !== null;
+    let delta25Amount = 0;
+
+    for (const p of pubs) {
+      if (p.tipo_ato !== "TERMO_ADITIVO" && p.tipo_ato !== "APOSTILAMENTO") continue;
+      if (p.novo_valor === null || p.novo_valor === undefined) continue;
+
+      const val = Number(p.novo_valor);
+      if (!Number.isFinite(val)) continue;
+      hasAnyValor = true;
+
+      const tipoAlt = p.tipo_alteracao_valor || "SEM_ALTERACAO";
+
+      if (tipoAlt === "SUPRESSAO") {
+        valorGlobalAtual -= val;
+        if (p.impacto_25_porcento) {
+          delta25Amount -= val;
+        }
+      } else {
+        valorGlobalAtual += val;
+        if (p.tipo_ato === "TERMO_ADITIVO") {
+          valorAtualizado = val;
+        }
+        if (p.impacto_25_porcento) {
+          // Se o Termo Aditivo conjuga Prorrogação + Acréscimo e informa o novo valor total do período
+          const isProrrogacaoComAcrescimo =
+            /Prorroga/i.test(p.resumo_ato || "") && valorOriginal && val > valorOriginal;
+          if (isProrrogacaoComAcrescimo) {
+            delta25Amount += val - valorOriginal;
+          } else {
+            delta25Amount += val;
+          }
+        }
+      }
+    }
+
+    const percentualAditivo25 =
+      valorOriginal && valorOriginal > 0
+        ? Number(((delta25Amount / valorOriginal) * 100).toFixed(2))
+        : 0;
+
+    // 4. Evolução cronológica de Notas de Empenho (NEs)
+    const seenNe = new Set();
+    const notasEmpenho = [];
+    for (const p of pubs) {
+      const nes = Array.isArray(p.notas_empenho) ? p.notas_empenho : [];
+      for (const ne of nes) {
+        const key = `${ne}|${p.data_publicacao || ""}`;
+        if (!seenNe.has(key)) {
+          seenNe.add(key);
+          notasEmpenho.push({
+            ne,
+            data_publicacao: p.data_publicacao,
+            tipo_ato: p.tipo_ato,
+            numero_termo: p.numero_termo,
+            edicao_doerj: p.edicao_doerj,
+            publicacao_id: Number(p.id),
+          });
+        }
+      }
+    }
+
+    const { rows } = await client.query(
+      `
+      UPDATE contratos.contratos
+      SET
+        termino_original = $1,
+        termino_atualizado = $2,
+        valor_original = $3,
+        valor_atualizado = $4,
+        valor_global_atual = $5,
+        percentual_aditivo_25 = $6,
+        legislacao = $7,
+        notas_empenho = $8::jsonb
+      WHERE id = $9
+      RETURNING
+        id, contrato, processo, empresa, legislacao,
+        termino_original, termino_atualizado,
+        valor_original, valor_atualizado, valor_global_atual, percentual_aditivo_25,
+        status_vigencia;
+      `,
+      [
+        terminoOriginal,
+        terminoAtualizado,
+        valorOriginal,
+        valorAtualizado,
+        hasAnyValor ? Number(valorGlobalAtual.toFixed(2)) : null,
+        percentualAditivo25,
+        legislacao,
+        JSON.stringify(notasEmpenho),
+        cid,
+      ]
+    );
+    if (rows[0]) updatedRows.push(rows[0]);
+  }
+
+  return updatedRows;
 }
 
 /**
  * Modo CLI (--reprocess): reclassifica todas as publicações já salvas no banco e ressincroniza contratos.
  */
 async function runCliReprocess() {
-  console.log("🔄 Reprocessando classificação, extração e vinculação das publicações DOERJ...");
+  console.log("🔄 Reprocessando classificação, extração financeira, NEs, legislação e vigências...");
   const client = await createDbClient();
 
   try {
@@ -696,7 +960,9 @@ async function runCliReprocess() {
     let updated = 0;
     for (const pub of pubs) {
       const candidates = byProcesso.get(pub.processo) || [];
-      const parsed = parsePublicacaoDoerj(pub.texto_integral, candidates, pub.secao_caderno || "");
+      const tipoMeta = pub.secao_caderno?.split("|")[1]?.trim() || "";
+      const normText = normalizeDoerjText(pub.texto_integral);
+      const parsed = parsePublicacaoDoerj(normText, candidates, tipoMeta);
       await client.query(
         `
         UPDATE contratos.publicacoes_doerj
@@ -706,8 +972,12 @@ async function runCliReprocess() {
           numero_termo = $3,
           resumo_ato = $4,
           nova_data_termino = $5,
-          novo_valor = $6
-        WHERE id = $7;
+          novo_valor = $6,
+          tipo_alteracao_valor = $7,
+          impacto_25_porcento = $8,
+          notas_empenho = $9,
+          texto_integral = $10
+        WHERE id = $11;
         `,
         [
           parsed.contratoId,
@@ -716,6 +986,10 @@ async function runCliReprocess() {
           parsed.resumoAto,
           parsed.novaDataTermino,
           parsed.novoValor,
+          parsed.tipoAlteracaoValor,
+          parsed.impacto25Porcento,
+          parsed.notasEmpenho,
+          normText,
           pub.id,
         ]
       );
@@ -724,6 +998,17 @@ async function runCliReprocess() {
 
     const synced = await syncContratosFromPublicacoes(client);
     console.log(`✅ ${updated} publicações reprocessadas e ${synced.length} contratos sincronizados.`);
+    console.table(
+      synced.slice(0, 15).map((r) => ({
+        contrato: r.contrato,
+        leg: r.legislacao,
+        term_orig: r.termino_original,
+        term_atual: r.termino_atualizado,
+        v_orig: r.valor_original,
+        v_global: r.valor_global_atual,
+        pct_25: r.percentual_aditivo_25,
+      }))
+    );
   } finally {
     await client.end();
   }

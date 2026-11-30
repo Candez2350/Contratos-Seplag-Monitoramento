@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { ContratoResumo, DashboardKpis } from "@/types/contratos";
 import {
+  formatCurrencyBr,
   formatDateTimeBr,
   formatIsoDateBr,
   formatPrazoLabel,
@@ -57,6 +58,7 @@ export function ContratosDashboard({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("TODOS");
   const [empresaFilter, setEmpresaFilter] = useState<string>("");
   const [processoFilter, setProcessoFilter] = useState<string>("");
+  const [legislacaoFilter, setLegislacaoFilter] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [sortField, setSortField] = useState<SortField>("dias_restantes");
   const [sortAsc, setSortAsc] = useState<boolean>(true);
@@ -95,6 +97,10 @@ export function ContratosDashboard({
       }
 
       if (proc && !c.processo.toLowerCase().includes(proc)) {
+        return false;
+      }
+
+      if (legislacaoFilter && c.legislacao !== legislacaoFilter) {
         return false;
       }
 
@@ -145,6 +151,7 @@ export function ContratosDashboard({
     statusFilter,
     empresaFilter,
     processoFilter,
+    legislacaoFilter,
     searchQuery,
     sortField,
     sortAsc,
@@ -163,12 +170,14 @@ export function ContratosDashboard({
     statusFilter !== "TODOS" ||
     Boolean(empresaFilter) ||
     Boolean(processoFilter.trim()) ||
+    Boolean(legislacaoFilter) ||
     Boolean(searchQuery.trim());
 
   const clearFilters = () => {
     setStatusFilter("TODOS");
     setEmpresaFilter("");
     setProcessoFilter("");
+    setLegislacaoFilter("");
     setSearchQuery("");
   };
 
@@ -178,8 +187,12 @@ export function ContratosDashboard({
       "Empresa",
       "Processo SEI",
       "Contrato",
+      "Legislacao",
       "Termino Original",
       "Termino Atualizado",
+      "Valor Original",
+      "Valor Global Hoje",
+      "Consumo Limite 25%",
       "Prorrogado",
       "Dias Restantes",
       "Status",
@@ -191,8 +204,12 @@ export function ContratosDashboard({
       `"${c.empresa.replace(/"/g, '""')}"`,
       `"${c.processo}"`,
       `"${c.contrato}"`,
+      `"${c.legislacao || ""}"`,
       formatIsoDateBr(c.termino_original),
       formatIsoDateBr(c.termino_atualizado),
+      c.valor_original ?? "",
+      c.valor_global_atual ?? "",
+      `${c.percentual_aditivo_25.toFixed(2)}%`,
       c.prorrogado_por_aditivo ? "SIM" : "NAO",
       c.dias_restantes,
       c.status_vigencia,
@@ -409,7 +426,7 @@ export function ContratosDashboard({
         >
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
             {/* Busca por termo / objeto */}
-            <div className="md:col-span-5 relative">
+            <div className="md:col-span-4 relative">
               <label htmlFor="filtro-busca-geral" className="sr-only">
                 Buscar por termo, objeto, empresa ou contrato
               </label>
@@ -419,7 +436,7 @@ export function ContratosDashboard({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar por objeto, palavra-chave, contrato ou empresa..."
+                placeholder="Buscar por objeto, contrato ou empresa..."
                 className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0c2340] focus:outline-none"
               />
             </div>
@@ -435,13 +452,13 @@ export function ContratosDashboard({
                 type="search"
                 value={processoFilter}
                 onChange={(e) => setProcessoFilter(e.target.value)}
-                placeholder="Processo SEI (ex.: 120001/003857)"
+                placeholder="Processo SEI..."
                 className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm font-mono text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-[#0c2340] focus:outline-none"
               />
             </div>
 
             {/* Seletor de Empresa */}
-            <div className="md:col-span-4">
+            <div className="md:col-span-3">
               <label htmlFor="filtro-empresa" className="sr-only">
                 Filtrar por Empresa contratada
               </label>
@@ -457,6 +474,23 @@ export function ContratosDashboard({
                     {emp}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            {/* Seletor de Legislação */}
+            <div className="md:col-span-2">
+              <label htmlFor="filtro-legislacao" className="sr-only">
+                Filtrar por Legislação
+              </label>
+              <select
+                id="filtro-legislacao"
+                value={legislacaoFilter}
+                onChange={(e) => setLegislacaoFilter(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white py-2 px-3 text-sm text-slate-900 focus:border-[#0c2340] focus:outline-none"
+              >
+                <option value="">Legislação (Todas)</option>
+                <option value="Lei 8.666/1993">Lei 8.666/1993</option>
+                <option value="Lei 14.133/2021">Lei 14.133/2021</option>
               </select>
             </div>
           </div>
@@ -534,7 +568,7 @@ export function ContratosDashboard({
                       <ArrowUpDown className="h-3 w-3" />
                     </button>
                   </th>
-                  <th className="py-3 px-3 whitespace-nowrap">Processo SEI</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Processo / Lei</th>
                   <th className="py-3 px-3 whitespace-nowrap">
                     <button
                       id="sort-contrato"
@@ -546,7 +580,7 @@ export function ContratosDashboard({
                       <ArrowUpDown className="h-3 w-3" />
                     </button>
                   </th>
-                  <th className="py-3 px-3 whitespace-nowrap">Término Original</th>
+                  <th className="py-3 px-3 whitespace-nowrap">1º Vencimento</th>
                   <th className="py-3 px-3 whitespace-nowrap">
                     <button
                       id="sort-termino"
@@ -558,6 +592,7 @@ export function ContratosDashboard({
                       <ArrowUpDown className="h-3 w-3" />
                     </button>
                   </th>
+                  <th className="py-3 px-3 whitespace-nowrap">Valor Global / 25%</th>
                   <th className="py-3 px-2.5 text-center whitespace-nowrap">
                     <button
                       id="sort-aditivos"
@@ -587,7 +622,7 @@ export function ContratosDashboard({
               <tbody className="divide-y divide-slate-200/80 text-sm">
                 {filteredContratos.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-12 text-center text-slate-500">
+                    <td colSpan={10} className="py-12 text-center text-slate-500">
                       Nenhum contrato encontrado para os filtros aplicados.
                     </td>
                   </tr>
@@ -614,9 +649,22 @@ export function ContratosDashboard({
                         </td>
 
                         <td className="py-3.5 px-3 whitespace-nowrap align-top">
-                          <span className="inline-block rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700 tabular-nums">
-                            {c.processo}
-                          </span>
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="inline-block rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700 tabular-nums">
+                              {c.processo}
+                            </span>
+                            {c.legislacao && (
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  c.legislacao.includes("14.133")
+                                    ? "bg-indigo-50 text-indigo-800 border border-indigo-200"
+                                    : "bg-slate-100 text-slate-700 border border-slate-200"
+                                }`}
+                              >
+                                {c.legislacao}
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         <td className="py-3.5 px-3 whitespace-nowrap font-mono text-xs font-semibold text-slate-800 tabular-nums align-top">
@@ -648,6 +696,27 @@ export function ContratosDashboard({
                               <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
                                 <Sparkles className="h-2.5 w-2.5" />
                                 Prorrogado (+{c.dias_prorrogados}d)
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-3 whitespace-nowrap align-top">
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                              {formatCurrencyBr(c.valor_global_atual)}
+                            </span>
+                            {c.percentual_aditivo_25 !== 0 && (
+                              <span
+                                className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                                  c.percentual_aditivo_25 > 25
+                                    ? "bg-red-50 text-red-700 border border-red-200"
+                                    : c.percentual_aditivo_25 < 0
+                                    ? "bg-sky-50 text-sky-800 border border-sky-200"
+                                    : "bg-amber-50 text-amber-800 border border-amber-200"
+                                }`}
+                              >
+                                Limite 25%: {c.percentual_aditivo_25.toFixed(1)}%
                               </span>
                             )}
                           </div>
@@ -711,7 +780,7 @@ export function ContratosDashboard({
             <code className="font-mono text-slate-700">contratos</code>)
           </span>
           <span>
-            Clique em qualquer contrato na tabela para inspecionar a linha do tempo e o texto integral das publicações.
+            Clique em qualquer contrato na tabela para inspecionar o relatório financeiro, NEs, legislação e reclassificar atos.
           </span>
         </div>
       </footer>
@@ -721,6 +790,9 @@ export function ContratosDashboard({
         key={selectedContrato?.id ?? "closed"}
         contrato={selectedContrato}
         onClose={() => setSelectedContrato(null)}
+        onContratoUpdated={() => {
+          void handleRefresh();
+        }}
       />
     </div>
   );

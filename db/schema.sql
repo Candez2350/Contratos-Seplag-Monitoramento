@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS contratos.contratos (
   termino_original date NOT NULL,
   termino_atualizado date NOT NULL,
   valor_atualizado numeric(14, 2),
+  valor_original numeric(14, 2),
+  valor_global_atual numeric(14, 2),
+  percentual_aditivo_25 numeric(6, 2) NOT NULL DEFAULT 0,
+  legislacao text,
+  notas_empenho jsonb NOT NULL DEFAULT '[]'::jsonb,
   status_vigencia text NOT NULL DEFAULT 'VIGENTE'
     CHECK (status_vigencia IN ('VENCIDO', 'CRITICO_60D', 'ATENCAO_120D', 'VIGENTE')),
   ultima_varredura_doerj timestamptz,
@@ -58,6 +63,14 @@ CREATE TABLE IF NOT EXISTS contratos.contratos (
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT uq_contratos_processo_contrato UNIQUE (processo, contrato)
 );
+
+-- Evolução idempotente de colunas na tabela contratos.contratos
+ALTER TABLE contratos.contratos
+  ADD COLUMN IF NOT EXISTS valor_original numeric(14, 2),
+  ADD COLUMN IF NOT EXISTS valor_global_atual numeric(14, 2),
+  ADD COLUMN IF NOT EXISTS percentual_aditivo_25 numeric(6, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS legislacao text,
+  ADD COLUMN IF NOT EXISTS notas_empenho jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_contratos_processo
   ON contratos.contratos (processo);
@@ -116,11 +129,20 @@ CREATE TABLE IF NOT EXISTS contratos.publicacoes_doerj (
   resumo_ato text,
   nova_data_termino date,
   novo_valor numeric(14, 2),
+  tipo_alteracao_valor text,
+  impacto_25_porcento boolean NOT NULL DEFAULT false,
+  notas_empenho text[] NOT NULL DEFAULT '{}',
   texto_integral text NOT NULL,
   url_origem text,
   hash_conteudo text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Evolução idempotente de colunas na tabela contratos.publicacoes_doerj
+ALTER TABLE contratos.publicacoes_doerj
+  ADD COLUMN IF NOT EXISTS tipo_alteracao_valor text,
+  ADD COLUMN IF NOT EXISTS impacto_25_porcento boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS notas_empenho text[] NOT NULL DEFAULT '{}';
 
 -- Índice único idempotente exigido para reexecuções seguras do coletor DOERJ
 CREATE UNIQUE INDEX IF NOT EXISTS uq_publicacoes_doerj_processo_hash
@@ -135,7 +157,8 @@ CREATE INDEX IF NOT EXISTS idx_publicacoes_doerj_tipo_ato
 -- -----------------------------------------------------------------------------
 -- 4. View analítica consolidada: contratos.vw_resumo_contratos
 -- -----------------------------------------------------------------------------
-CREATE OR REPLACE VIEW contratos.vw_resumo_contratos AS
+DROP VIEW IF EXISTS contratos.vw_resumo_contratos;
+CREATE VIEW contratos.vw_resumo_contratos AS
 WITH hoje AS (
   SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date AS data_ref
 ),
@@ -164,6 +187,11 @@ SELECT
   c.termino_original,
   c.termino_atualizado,
   c.valor_atualizado,
+  c.valor_original,
+  c.valor_global_atual,
+  c.percentual_aditivo_25,
+  c.legislacao,
+  c.notas_empenho,
   (c.termino_atualizado - h.data_ref)::integer AS dias_restantes,
   contratos.calcular_status_vigencia(c.termino_atualizado, h.data_ref) AS status_vigencia,
   (c.termino_atualizado > c.termino_original) AS prorrogado_por_aditivo,
