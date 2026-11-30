@@ -221,6 +221,12 @@ async function extractTextFromPdfBuffer(pdfBuffer, layoutMode = false) {
   );
   try {
     fs.writeFileSync(tmpFile, pdfBuffer);
+    if (layoutMode === "raw") {
+      const rawOut = execFileSync("pdftotext", ["-raw", tmpFile, "-"], {
+        maxBuffer: 10 * 1024 * 1024,
+      });
+      return rawOut.toString("utf-8");
+    }
     if (layoutMode) {
       const out = execFileSync("pdftotext", [tmpFile, "-"], {
         maxBuffer: 10 * 1024 * 1024,
@@ -275,8 +281,46 @@ function cleanPageChrome(pageText) {
     .trim();
 }
 
+function extractBlockById(text, materiaId) {
+  const idRegex = /\bId:\s*(\d{5,10})\b/g;
+  const blocks = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(idRegex)) {
+    const idVal = match[1];
+    const endPos = match.index + match[0].length;
+    blocks.push({ id: idVal, text: text.slice(lastIndex, endPos).trim() });
+    lastIndex = endPos;
+  }
+  return blocks.find((b) => b.id === String(materiaId)) || null;
+}
+
+function trimToCanonicalAgencyHeader(rawText) {
+  let text = normalizeDoerjText(rawText);
+  const headerMatches = [
+    ...text.matchAll(
+      /(?:^|\n)((?:Secretaria de Estado de [^\n]+|SECRETARIA DE ESTADO DE [^\n]+|EXTRATO DE TERMO ADITIVO|EXTRATO DE INSTRUMENTO CONTRATUAL|EXTRATO DE TERMO\b|PORTARIA\s+SEPLAG[^\n]+))/g
+    ),
+  ];
+  if (headerMatches.length > 0) {
+    const seplagHeader = [...headerMatches]
+      .reverse()
+      .find((m) => /PLANEJAMENTO E GEST|CASA CIVIL|PORTARIA SEPLAG/i.test(m[1]));
+    const fallbackHeader = [...headerMatches]
+      .reverse()
+      .find((m) => /EXTRATO DE/i.test(m[1]));
+    const chosen = seplagHeader || (headerMatches.length > 1 ? fallbackHeader : null);
+    if (chosen && chosen.index !== undefined) {
+      const sliced = text.slice(chosen.index).trim();
+      if (sliced.length >= 80 && /\bPROCESSO\b/i.test(sliced)) {
+        text = sliced;
+      }
+    }
+  }
+  return text;
+}
+
 /**
- * Isola o bloco exato da matéria pelo identificador 'Id: <materiaId>' e âncora semântica de cabeçalho.
+ * Isola o bloco exato da matéria pelo identificador 'Id: <materiaId>' e âncora semântica SEPLAG/SECC.
  */
 function isolateMateriaBlock(
   pageText,
@@ -284,7 +328,8 @@ function isolateMateriaBlock(
   prevPageText = "",
   nextPageText = "",
   layoutText = "",
-  candidates = []
+  candidates = [],
+  rawPageText = ""
 ) {
   const cleanedMain = cleanPageChrome(pageText);
   if (!materiaId) {
@@ -299,37 +344,25 @@ function isolateMateriaBlock(
     .filter(Boolean)
     .join("\n");
 
-  const idRegex = /\bId:\s*(\d{5,10})\b/g;
-  const blocks = [];
-  let lastIndex = 0;
-  for (const match of combined.matchAll(idRegex)) {
-    const idVal = match[1];
-    const endPos = match.index + match[0].length;
-    const blockText = combined.slice(lastIndex, endPos).trim();
-    blocks.push({ id: idVal, text: blockText });
-    lastIndex = endPos;
-  }
-
-  const found = blocks.find((b) => b.id === String(materiaId));
+  const found = extractBlockById(combined, materiaId);
   if (found && found.text.length >= 40) {
-    let text = normalizeDoerjText(found.text);
+    let text = trimToCanonicalAgencyHeader(found.text);
 
-    // Camada 2: Se uma tabela/ato vizinho sem Id entrou antes do cabeçalho desta matéria,
-    // ancora no último cabeçalho canônico (Secretaria/EXTRATO/PORTARIA) que antecede o processo.
-    const headerMatches = [
-      ...text.matchAll(
-        /(?:^|\n)((?:Secretaria de Estado de [^\n]+|SECRETARIA DE ESTADO DE [^\n]+|EXTRATO DE TERMO ADITIVO|EXTRATO DE INSTRUMENTO CONTRATUAL|EXTRATO DE TERMO\b|PORTARIA\s+SEPLAG[^\n]+))/g
-      ),
-    ];
-    if (headerMatches.length > 1) {
-      // Escolhe o último cabeçalho de órgão/extrato que ainda preserva o núcleo do ato (INSTRUMENTO/OBJETO)
-      const seplagHeader = [...headerMatches]
-        .reverse()
-        .find((m) => /PLANEJAMENTO E GEST|CASA CIVIL|EXTRATO DE|PORTARIA SEPLAG/i.test(m[1]));
-      if (seplagHeader && seplagHeader.index !== undefined) {
-        const sliced = text.slice(seplagHeader.index).trim();
-        if (sliced.length >= 80 && /\bPROCESSO\b/i.test(sliced)) {
-          text = sliced;
+    // Se o bloco reconstruído via bbox ainda não contém o cabeçalho SEPLAG/SECC ou INSTRUMENTO
+    // (ex.: tabela larga no topo interrompeu a coluna), verifica se o fluxo -raw preservou o bloco íntegro
+    const hasCleanHeader =
+      /\b(?:PLANEJAMENTO E GEST|CASA CIVIL|PORTARIA SEPLAG)\b/i.test(text) &&
+      /\b(?:INSTRUMENTO|PORTARIA|EXTRATO DE)\b/i.test(text);
+
+    if (!hasCleanHeader && rawPageText) {
+      const rawFound = extractBlockById(cleanPageChrome(rawPageText), materiaId);
+      if (rawFound && rawFound.text.length >= 80) {
+        const rawTrimmed = trimToCanonicalAgencyHeader(rawFound.text);
+        if (
+          /\b(?:PLANEJAMENTO E GEST|CASA CIVIL|PORTARIA SEPLAG)\b/i.test(rawTrimmed) &&
+          /\b(?:INSTRUMENTO|PORTARIA|EXTRATO DE)\b/i.test(rawTrimmed)
+        ) {
+          text = rawTrimmed;
         }
       }
     }
@@ -438,6 +471,7 @@ export async function fetchPublicationFullText(viewPath, materiaId, candidates =
   }
 
   const layoutText = mainBuf ? await extractTextFromPdfBuffer(mainBuf, true) : "";
+  const rawPageText = mainBuf ? await extractTextFromPdfBuffer(mainBuf, "raw") : "";
   let prevPageText = "";
   let nextPageText = "";
 
@@ -468,7 +502,8 @@ export async function fetchPublicationFullText(viewPath, materiaId, candidates =
     prevPageText,
     nextPageText,
     layoutText,
-    candidates
+    candidates,
+    rawPageText
   );
   return {
     fullText: isolated,
