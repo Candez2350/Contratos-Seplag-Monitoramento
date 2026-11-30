@@ -416,9 +416,9 @@ export function extractNovaDataTermino(textoIntegral, tipoAto, contratoRef = nul
     if (endIso) candidates.push(endIso);
   }
 
-  // 2) Data final explícita: "até DD/MM/YYYY", "término em DD/MM/YYYY", "encerrando-se em DD/MM/YYYY"
+  // 2) Data final explícita: "até DD/MM/YYYY", "término em DD/MM/YYYY", "VIGÊNCIA: DD/MM/YYYY"
   const explicitEndRegex = new RegExp(
-    `(?:at[eé](?:\\s+o\\s+dia)?|t[eé]rmino\\s+(?:em|previsto\\s+para)|encerrando-se\\s+em|passando\\s+a\\s+vencer\\s+em|vigorando\\s+at[eé]|vig[eê]ncia\\s+at[eé])\\s*:?\\s*(${datePattern})`,
+    `(?:at[eé](?:\\s+o\\s+dia)?|t[eé]rmino\\s+(?:em|previsto\\s+para)|encerrando-se\\s+em|passando\\s+a\\s+vencer\\s+em|vigorando\\s+at[eé]|vig[eê]ncia\\s+at[eé]|VIG[EÊ]NCIA\\s*:)\\s*(${datePattern})`,
     "gi"
   );
   for (const m of norm.matchAll(explicitEndRegex)) {
@@ -679,10 +679,14 @@ export function classifyAlteracaoValor(textoIntegral, tipoAto, resumoAto = "") {
 export function extractLegislacaoFromText(textoIntegral) {
   const norm = normalizeDoerjText(textoIntegral);
   const fundMatch = norm.match(/FUNDAMENTO[^:]*:\s*([^\n]+(?:\n[^\n:]+)?)/i);
-  const scope = fundMatch ? fundMatch[1] : norm.slice(0, 1800);
+  const scope = fundMatch ? fundMatch[1] : norm.slice(0, 2200);
 
   if (/\b14\.?133\b/.test(scope)) return "Lei 14.133/2021";
   if (/\b8\.?666\b/.test(scope)) return "Lei 8.666/1993";
+
+  // Fallback no texto completo do extrato/aditivo (ex.: "com fundamento no art. 57, II, da Lei nº 8.666/93")
+  if (/\b14\.?133(?:\/20?21)?\b/.test(norm)) return "Lei 14.133/2021";
+  if (/\b8\.?666(?:\/(?:19)?93)?\b/.test(norm)) return "Lei 8.666/1993";
   return null;
 }
 
@@ -867,7 +871,14 @@ export async function syncContratosFromPublicacoes(client, processoFilter = null
       if (tipoAlt === "SUPRESSAO") {
         valorGlobalAtual -= val;
         if (p.impacto_25_porcento) {
-          delta25Amount -= val;
+          const isExplicitDelta = /consistente em\s*R\$|supress[aã]o\s+(?:de|no valor de)\s*R\$/i.test(
+            p.texto_integral || ""
+          );
+          if (!isExplicitDelta && valorOriginal && val < valorOriginal && val > valorOriginal * 0.5) {
+            delta25Amount -= valorOriginal - val;
+          } else {
+            delta25Amount -= val;
+          }
         }
       } else {
         valorGlobalAtual += val;
@@ -875,11 +886,12 @@ export async function syncContratosFromPublicacoes(client, processoFilter = null
           valorAtualizado = val;
         }
         if (p.impacto_25_porcento) {
-          // Se o Termo Aditivo conjuga Prorrogação + Acréscimo e informa o novo valor total do período
           const isProrrogacaoComAcrescimo =
             /Prorroga/i.test(p.resumo_ato || "") && valorOriginal && val > valorOriginal;
           if (isProrrogacaoComAcrescimo) {
             delta25Amount += val - valorOriginal;
+          } else if (valorOriginal && val < valorOriginal && val > valorOriginal * 0.5 && /Prorroga|redu|supress/i.test(p.texto_integral || "")) {
+            delta25Amount -= valorOriginal - val;
           } else {
             delta25Amount += val;
           }
