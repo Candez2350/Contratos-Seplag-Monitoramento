@@ -68,6 +68,7 @@ export interface PublicacaoDoerj {
   tipo_alteracao_valor: TipoAlteracaoValor | null;
   impacto_25_porcento: boolean;
   notas_empenho: string[];
+  validado_manualmente: boolean;
   texto_integral: string;
   url_origem: string | null;
   hash_conteudo: string;

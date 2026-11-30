@@ -55,6 +55,7 @@ interface RawPublicacaoRow {
   tipo_alteracao_valor: TipoAlteracaoValor | null;
   impacto_25_porcento: boolean | null;
   notas_empenho: string[] | null;
+  validado_manualmente: boolean | null;
   texto_integral: string;
   url_origem: string | null;
   hash_conteudo: string;
@@ -125,6 +126,7 @@ function mapPublicacaoRow(row: RawPublicacaoRow): PublicacaoDoerj {
     tipo_alteracao_valor: row.tipo_alteracao_valor || "SEM_ALTERACAO",
     impacto_25_porcento: Boolean(row.impacto_25_porcento),
     notas_empenho: Array.isArray(row.notas_empenho) ? row.notas_empenho : [],
+    validado_manualmente: Boolean(row.validado_manualmente),
     texto_integral: row.texto_integral,
     url_origem: row.url_origem,
     hash_conteudo: row.hash_conteudo,
@@ -306,7 +308,9 @@ export async function reclassificarPublicacao(
       nova_data_termino = $4,
       novo_valor = $5,
       tipo_alteracao_valor = $6,
-      impacto_25_porcento = $7
+      impacto_25_porcento = $7,
+      validado_manualmente = true,
+      updated_at = now()
     WHERE id = $8
     RETURNING contrato_id;
     `,

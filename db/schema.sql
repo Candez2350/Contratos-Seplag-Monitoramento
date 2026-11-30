@@ -132,17 +132,21 @@ CREATE TABLE IF NOT EXISTS contratos.publicacoes_doerj (
   tipo_alteracao_valor text,
   impacto_25_porcento boolean NOT NULL DEFAULT false,
   notas_empenho text[] NOT NULL DEFAULT '{}',
+  validado_manualmente boolean NOT NULL DEFAULT false,
   texto_integral text NOT NULL,
   url_origem text,
   hash_conteudo text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- Evolução idempotente de colunas na tabela contratos.publicacoes_doerj
 ALTER TABLE contratos.publicacoes_doerj
   ADD COLUMN IF NOT EXISTS tipo_alteracao_valor text,
   ADD COLUMN IF NOT EXISTS impacto_25_porcento boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS notas_empenho text[] NOT NULL DEFAULT '{}';
+  ADD COLUMN IF NOT EXISTS notas_empenho text[] NOT NULL DEFAULT '{}',
+  ADD COLUMN IF NOT EXISTS validado_manualmente boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
 -- Índice único idempotente exigido para reexecuções seguras do coletor DOERJ
 CREATE UNIQUE INDEX IF NOT EXISTS uq_publicacoes_doerj_processo_hash

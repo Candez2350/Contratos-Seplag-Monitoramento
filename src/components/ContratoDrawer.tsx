@@ -656,6 +656,12 @@ export function ContratoDrawer({
                                   {atoMeta.label}
                                 </span>
                               )}
+                              {pub.validado_manualmente && (
+                                <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                  <Check className="h-2.5 w-2.5" />
+                                  Validado
+                                </span>
+                              )}
                             </div>
 
                             <div className="flex items-center gap-3 text-xs text-slate-500 font-mono tabular-nums">

@@ -691,13 +691,35 @@ async function main() {
         return true;
       });
 
-      console.log(
-        `   ↳ ${items.length} matéria(s) brutas no IOERJ | ${filteredItems.length} dentro da janela [${
-          dataInicialFiltro || "*"
-        } .. ${todayIso}]`
+      const { rows: existingPubs } = await client.query(
+        `
+        SELECT edicao_doerj
+        FROM contratos.publicacoes_doerj
+        WHERE processo = $1;
+        `,
+        [processo]
+      );
+      const existingMateriaIds = new Set();
+      for (const ep of existingPubs) {
+        const m = ep.edicao_doerj?.match(/Id\s+(\d+)/i);
+        if (m) existingMateriaIds.add(m[1]);
+      }
+
+      const newItems = filteredItems.filter(
+        (item) => !(item.materiaId && existingMateriaIds.has(String(item.materiaId)))
       );
 
-      for (const item of filteredItems) {
+      console.log(
+        `   ↳ ${items.length} matéria(s) brutas no IOERJ | ${filteredItems.length} na janela [${
+          dataInicialFiltro || "*"
+        } .. ${todayIso}] | ${newItems.length} nova(s) para inserir (${
+          filteredItems.length - newItems.length
+        } já salvas preservadas)`
+      );
+
+      let insertedForProcesso = 0;
+
+      for (const item of newItems) {
         await sleep(1500, 2400);
 
         let textoIntegral = "";
@@ -727,7 +749,7 @@ async function main() {
 
         const parsed = parsePublicacaoDoerj(textoIntegral, candidates, item.tipoMateria || "");
 
-        await client.query(
+        const insertRes = await client.query(
           `
           INSERT INTO contratos.publicacoes_doerj (
             contrato_id,
@@ -740,23 +762,16 @@ async function main() {
             resumo_ato,
             nova_data_termino,
             novo_valor,
+            tipo_alteracao_valor,
+            impacto_25_porcento,
+            notas_empenho,
             texto_integral,
             url_origem,
             hash_conteudo
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-          ON CONFLICT (processo, hash_conteudo) DO UPDATE SET
-            contrato_id = EXCLUDED.contrato_id,
-            data_publicacao = EXCLUDED.data_publicacao,
-            edicao_doerj = EXCLUDED.edicao_doerj,
-            secao_caderno = EXCLUDED.secao_caderno,
-            tipo_ato = EXCLUDED.tipo_ato,
-            numero_termo = EXCLUDED.numero_termo,
-            resumo_ato = EXCLUDED.resumo_ato,
-            nova_data_termino = EXCLUDED.nova_data_termino,
-            novo_valor = EXCLUDED.novo_valor,
-            texto_integral = EXCLUDED.texto_integral,
-            url_origem = EXCLUDED.url_origem;
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+          ON CONFLICT (processo, hash_conteudo) DO NOTHING
+          RETURNING id;
           `,
           [
             parsed.contratoId,
@@ -769,28 +784,34 @@ async function main() {
             parsed.resumoAto,
             parsed.novaDataTermino,
             parsed.novoValor,
+            parsed.tipoAlteracaoValor,
+            parsed.impacto25Porcento,
+            parsed.notasEmpenho,
             textoIntegral,
             finalUrl,
             hashConteudo,
           ]
         );
 
-        totalInseridosOuAtualizados++;
-        const badge =
-          parsed.tipoAto === "TERMO_ADITIVO"
-            ? `🟢 ${parsed.tipoAto} (${parsed.numeroTermo || "s/n"})`
-            : parsed.tipoAto === "APOSTILAMENTO"
-            ? `🔵 ${parsed.tipoAto} (${parsed.numeroTermo || "s/n"})`
-            : parsed.tipoAto === "EXTRATO_CONTRATO"
-            ? `🟣 ${parsed.tipoAto}`
-            : `⚪ ${parsed.tipoAto}`;
+        if (insertRes.rowCount > 0) {
+          totalInseridosOuAtualizados++;
+          insertedForProcesso++;
+          const badge =
+            parsed.tipoAto === "TERMO_ADITIVO"
+              ? `🟢 ${parsed.tipoAto} (${parsed.numeroTermo || "s/n"})`
+              : parsed.tipoAto === "APOSTILAMENTO"
+              ? `🔵 ${parsed.tipoAto} (${parsed.numeroTermo || "s/n"})`
+              : parsed.tipoAto === "EXTRATO_CONTRATO"
+              ? `🟣 ${parsed.tipoAto}`
+              : `⚪ ${parsed.tipoAto}`;
 
-        console.log(
-          `      • ${item.dataPublicacao || "s/data"} | ${badge} | ${parsed.resumoAto}` +
-            (parsed.novaDataTermino ? ` | Novo Término: ${parsed.novaDataTermino}` : "") +
-            (parsed.novoValor ? ` | Valor: R$ ${parsed.novoValor.toLocaleString("pt-BR")}` : "") +
-            (parsed.matchedContrato ? ` -> Contrato ${parsed.matchedContrato.contrato}` : "")
-        );
+          console.log(
+            `      • [NOVA] ${item.dataPublicacao || "s/data"} | ${badge} | ${parsed.resumoAto}` +
+              (parsed.novaDataTermino ? ` | Novo Término: ${parsed.novaDataTermino}` : "") +
+              (parsed.novoValor ? ` | Valor: R$ ${parsed.novoValor.toLocaleString("pt-BR")}` : "") +
+              (parsed.matchedContrato ? ` -> Contrato ${parsed.matchedContrato.contrato}` : "")
+          );
+        }
       }
 
       // Registra timestamp de última varredura nos contratos do processo
@@ -803,7 +824,9 @@ async function main() {
         [processo]
       );
 
-      await syncContratosFromPublicacoes(client, [processo]);
+      if (insertedForProcesso > 0) {
+        await syncContratosFromPublicacoes(client, [processo]);
+      }
     }
 
     console.log(
